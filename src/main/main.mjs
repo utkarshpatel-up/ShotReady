@@ -1,6 +1,8 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, clipboard, Menu, screen, nativeImage } from 'electron';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
+import { resolveKeymap } from '../renderer/keys.js';
+import { STILL_TYPES, MAX_STILL_BYTES, isStill, stillOutput, stillOutputPath } from '../core/stills.mjs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -245,6 +247,8 @@ const api = {
     focus: svc.focus,
     cardOrder: svc.state.cardOrder || [],
     keyMode: svc.state.keyMode || 'mixer',
+    keymap: svc.state.keymap || null,
+    cardFacts: svc.state.cardFacts || null,
     profiles: PROFILES,
     profile: svc.profile,
     switcher: svc.state.switcher,
@@ -274,6 +278,42 @@ const api = {
   copyApply: (from, to, keys) => svc.copyApply(from, to, Array.isArray(keys) ? keys.map(String) : []),
   menuKey: (key, id) => svc.menuKey(key, id),
   setKeyMode: (mode) => svc.setKeyMode(mode),
+  // The readings under each camera picture: their order and which are hidden.
+  setCardFacts: (o) => svc.setCardFacts(o),
+  cameraValues: () => svc.cameraValues(),
+  // Keyboard shortcuts to a file and back, to carry them to another computer. The file holds the
+  // shortcuts as the editor shows them; an import goes into the editor, kept only on Save.
+  keymapExport: async (map) => {
+    let path = dataOverride && process.env.SHOTREADY_TEST_KEYS_FILE;
+    if (!path) {
+      const { canceled, filePath } = await dialog.showSaveDialog(win, { title: 'Export keyboard shortcuts', defaultPath: 'ShotReady shortcuts.json', filters: [{ name: 'ShotReady shortcuts', extensions: ['json'] }] });
+      if (canceled || !filePath) return null;
+      path = filePath;
+    }
+    const file = { app: 'ShotReady', kind: 'keyboard-shortcuts', version: app.getVersion(), saved: new Date().toISOString(), keys: resolveKeymap(map) };
+    writeFileSync(path, `${JSON.stringify(file, null, 2)}\n`);
+    return path;
+  },
+  keymapImport: async () => {
+    let path = dataOverride && process.env.SHOTREADY_TEST_KEYS_FILE;
+    if (!path) {
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Import keyboard shortcuts', properties: ['openFile'], filters: [{ name: 'ShotReady shortcuts', extensions: ['json'] }] });
+      if (canceled || !filePaths[0]) return null;
+      path = filePaths[0];
+    }
+    if (statSync(path).size > 1e6) throw new Error('That is not a ShotReady shortcuts file');
+    let file;
+    try { file = JSON.parse(readFileSync(path, 'utf8')); } catch { throw new Error('That is not a ShotReady shortcuts file'); }
+    if (file?.kind !== 'keyboard-shortcuts' || !file.keys || typeof file.keys !== 'object') throw new Error('That is not a ShotReady shortcuts file');
+    return { path, version: String(file.version || ''), keys: resolveKeymap(file.keys) };
+  },
+  // Keyboard shortcuts: kept whole, as the editor saved them, after a check.
+  setKeymap: (map) => {
+    const clean = resolveKeymap(map);
+    svc.state.keymap = clean;
+    svc.saveState();
+    return clean;
+  },
   applyFix: (id, check) => svc.applyFix(id, check),
   moveFocus: (id, dir) => svc.moveFocus(id, dir),
   setFocusFrame: (id, x, y, opts) => svc.setFocusFrame(id, x, y, { person: !!opts?.person, frame: typeof opts?.frame === 'string' ? opts.frame : undefined }),
@@ -383,6 +423,65 @@ const api = {
   },
   screenLutClear: () => { svc.clearScreenLut(); return playout.command('lutChanged'); },
   screenLutRange: (input, output) => { svc.setScreenLutRange(input, output); return playout.command('lutChanged'); },
+  // ---------- Stills to Log ----------
+  // Which LUT (the Video out inverse LUT, or one of its own) and where the copies go.
+  stillsStatus: () => {
+    const st = svc.state.stills || {};
+    return { lut: st.lut === 'own' ? 'own' : 'video', folder: st.folder || null, video: svc.playoutLutView(), own: svc.stillsLutView() };
+  },
+  stillsSet: (o) => {
+    const st = { ...svc.state.stills };
+    if (o && 'lut' in o) st.lut = o.lut === 'own' ? 'own' : 'video';
+    if (o && 'folder' in o) st.folder = o.folder ? String(o.folder) : null;
+    svc.state.stills = st;
+    svc.saveStateSoon();
+    return api.stillsStatus();
+  },
+  stillsFolder: async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Folder for the C-Log2 copies', properties: ['openDirectory', 'createDirectory'] });
+    return canceled || !filePaths[0] ? null : api.stillsSet({ folder: filePaths[0] });
+  },
+  stillsLutLoad: async () => {
+    let path = dataOverride && process.env.SHOTREADY_TEST_STILLS_LUT;
+    if (!path) {
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'LUT for stills (Rec.709 to Canon Log 2)', properties: ['openFile'], filters: [{ name: '3D LUT', extensions: ['cube'] }] });
+      if (canceled || !filePaths[0]) return null;
+      path = filePaths[0];
+    }
+    svc.loadStillsLut(path);
+    return api.stillsSet({ lut: 'own' });
+  },
+  stillsLutClear: () => { svc.clearStillsLut(); return api.stillsStatus(); },
+  stillsLutRange: (input, output) => { svc.setStillsLutRange(input, output); return api.stillsStatus(); },
+  stillsLutData: () => {
+    const own = svc.state.stills?.lut === 'own';
+    const data = own ? svc.stillsLutData() : svc.playoutLutData();
+    if (!data) throw new Error(own ? 'Load the stills LUT first' : 'Load the inverse LUT under Video out, or a LUT of its own here');
+    return data;
+  },
+  stillsPick: async () => {
+    // The environment variable is a test hook, honoured only when a throwaway data folder is given.
+    if (dataOverride && process.env.SHOTREADY_TEST_STILLS) return process.env.SHOTREADY_TEST_STILLS.split('|');
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Pictures to convert to Canon Log 2', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Pictures', extensions: STILL_TYPES }] });
+    return canceled ? [] : filePaths;
+  },
+  stillsRead: (path) => {
+    const p = String(path);
+    if (!isStill(p)) throw new Error('Only JPEG, PNG, WebP and BMP pictures can be converted');
+    if (statSync(p).size > MAX_STILL_BYTES) throw new Error('That picture is too big');
+    return readFileSync(p);
+  },
+  // The copy goes beside the original (or in the chosen folder), as name_CLog2, never over a file.
+  stillsSave: (path, bytes) => {
+    const p = String(path);
+    if (!isStill(p)) throw new Error('Not a picture');
+    const folder = svc.state.stills?.folder || null;
+    const out = stillOutputPath(p, folder && existsSync(folder) ? folder : null, existsSync);
+    writeFileSync(out, Buffer.from(bytes));
+    return out;
+  },
+  stillsType: (path) => stillOutput(String(path)).type,
+  stillsReveal: (path) => { shell.showItemInFolder(String(path)); return true; },
   mobileStatus: () => mobileStatus(),
   mobileSet: async (o) => {
     const port = Number(o?.port ?? svc.state.mobile.port);

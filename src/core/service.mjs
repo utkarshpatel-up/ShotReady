@@ -1,6 +1,7 @@
 // ShotReady application service: config + state files, reading bodies, running
 // checks, label assignment, references, workload, event log. No Electron imports.
 import { EventEmitter } from 'node:events';
+import { readingsLayout, readingKeys, isSettingDetail } from '../renderer/readings.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, appendFileSync, statSync, rmSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import {
@@ -368,6 +369,7 @@ export class ShotReadyService extends EventEmitter {
         ref: ref ? { fromBody: ref.fromBody, time: ref.time } : null, diffCount,
         essentials: rb.error ? null : essentials(rb.info, rb.summary, this.std),
         controls: rb.error ? null : cameraControls(rb.info),
+        extra: rb.error ? null : this.cardValues(rb.info),
         pictureOff: this.pictureOff(id),
         ipVideo: this.ipVideoOf(id),
         sdi: rb.error ? null : { now: fmtVideo(rb.summary?.output), want: fmtVideo(target.sdi), settable: !!resolutionControl(rb.info) },
@@ -386,7 +388,7 @@ export class ShotReadyService extends EventEmitter {
       // Shown on the card so a spare can be readied, but not counted until it is on a label.
       const known = this.state.bodies[rb.body.id] || {};
       const checks = rb.error ? [] : [...checkCamera(rb.summary, {}, checkProfile, std), ...mandatoryChecks(rb.info, rb.summary, this.std, known.confirmed)];
-      spares.push({ body: rb.body.id, ip: rb.body.ip, online: !rb.error, summary: rb.summary || null, results, checks, spare: true, essentials: rb.error ? null : essentials(rb.info, rb.summary, this.std), controls: rb.error ? null : cameraControls(rb.info), pictureOff: this.pictureOff(rb.body.id), ipVideo: this.ipVideoOf(rb.body.id), sdi: rb.error ? null : { now: fmtVideo(rb.summary?.output), want: fmtVideo(target.sdi), settable: !!resolutionControl(rb.info) }, record: rb.error ? null : recordState(rb.info), focusDrive: rb.error ? null : focusDrive(rb.info), focusFrame: rb.error ? null : focusFrame(rb.info), oneShot: rb.error ? null : okWhy(oneShotAf(rb.info)) });
+      spares.push({ body: rb.body.id, ip: rb.body.ip, online: !rb.error, summary: rb.summary || null, results, checks, spare: true, essentials: rb.error ? null : essentials(rb.info, rb.summary, this.std), controls: rb.error ? null : cameraControls(rb.info), extra: rb.error ? null : this.cardValues(rb.info), pictureOff: this.pictureOff(rb.body.id), ipVideo: this.ipVideoOf(rb.body.id), sdi: rb.error ? null : { now: fmtVideo(rb.summary?.output), want: fmtVideo(target.sdi), settable: !!resolutionControl(rb.info) }, record: rb.error ? null : recordState(rb.info), focusDrive: rb.error ? null : focusDrive(rb.info), focusFrame: rb.error ? null : focusFrame(rb.info), oneShot: rb.error ? null : okWhy(oneShotAf(rb.info)) });
     }
 
     for (const c of [...labels, ...spares]) {
@@ -835,6 +837,34 @@ export class ShotReadyService extends EventEmitter {
   #guardLive(id) {
     const why = this.#assistantLock(id);
     if (why) throw new Error(`Assistant mode: ${why}. Nothing was changed.`);
+  }
+
+  // Camera card readings: the camera values the readings added to the cards need, sent with each
+  // camera; the rest of what it reports stays here.
+  cardValues(info) {
+    const keys = readingKeys(readingsLayout(this.state.cardFacts));
+    return Object.fromEntries(keys.filter((k) => k in info).map((k) => [k, info[k]]));
+  }
+  setCardFacts(layout) {
+    this.state.cardFacts = readingsLayout(layout);
+    this.saveState();
+    if (this.lastResult) this.check({ force: true }).catch(() => {});
+    return this.state.cardFacts;
+  }
+  // Every value the cameras report now (not their lists of choices), with one camera's value and how
+  // many cameras report it, for choosing readings.
+  cameraValues() {
+    const out = {};
+    for (const b of this.cfg.bodies) {
+      const info = this.reads[b.id]?.info;
+      if (!info || this.reads[b.id]?.error) continue;
+      for (const [k, v] of Object.entries(info)) {
+        if (isSettingDetail(k)) continue;
+        out[k] ||= { value: String(v), cameras: 0, body: b.id };
+        out[k].cameras++;
+      }
+    }
+    return out;
   }
 
   setKeyMode(mode) {
@@ -1884,6 +1914,13 @@ export class ShotReadyService extends EventEmitter {
   clearPlayoutLut() { return this.clearFileLut('playoutLut', 'video-out.cube', 'Video out LUT'); }
   setPlayoutLutRange(input, output) { return this.setFileLutRange('playoutLut', 'video out LUT', input, output); }
   playoutLutData() { return this.fileLutData('playoutLut', 'video-out.cube'); }
+
+  // Stills to Log: a LUT of its own, when not the Video out inverse LUT.
+  stillsLutView() { return this.fileLutView('stillsLut'); }
+  loadStillsLut(path) { return this.loadFileLut('stillsLut', 'stills.cube', 'Stills LUT', path); }
+  clearStillsLut() { return this.clearFileLut('stillsLut', 'stills.cube', 'Stills LUT'); }
+  setStillsLutRange(input, output) { return this.setFileLutRange('stillsLut', 'stills LUT', input, output); }
+  stillsLutData() { return this.fileLutData('stillsLut', 'stills.cube'); }
 
   screenLutView() { return this.fileLutView('screenLut'); }
   loadScreenLut(path) { return this.loadFileLut('screenLut', 'screen-out.cube', 'Video out screen LUT', path); }

@@ -1,5 +1,8 @@
 // ShotReady dashboard. Text from cameras is untrusted, so every value goes in through
 // textContent (via h()); nothing is ever assigned to innerHTML.
+import { BASIC, readingsLayout, rawKey, extraText, extraLabel } from './readings.js';
+import { ACTION, resolveKeymap, indexKeymap, comboOf, keyOf, keysOf, useLayout, openKeyEditor } from './keys.js';
+
 const api = window.shotready;
 const call = (m, ...a) => api.call(m, ...a);
 
@@ -48,7 +51,7 @@ async function act(fn) {
 }
 
 // ---------- tabs ----------
-const TABS = { dashboard: ['Dashboard', renderDashboard], checks: ['Checks', renderChecks], videoout: ['Video out', renderVideoOut], stream: ['Stream', renderStream], bodies: ['Bodies', renderBodies], sheet: ['Label sheet', renderSheet], workload: ['Workload', renderWorkload], log: ['Log', renderLog], settings: ['Settings', renderSettings] };
+const TABS = { dashboard: ['Dashboard', renderDashboard], checks: ['Checks', renderChecks], videoout: ['Video out', renderVideoOut], stream: ['Stream', renderStream], stills: ['Stills to Log', renderStills], bodies: ['Bodies', renderBodies], sheet: ['Label sheet', renderSheet], workload: ['Workload', renderWorkload], log: ['Log', renderLog], settings: ['Settings', renderSettings] };
 function renderTabs() {
   $('tabs').replaceChildren(...Object.entries(TABS).map(([k, [name]]) =>
     h('button', { class: `${app.tab === k ? 'on' : ''}${k === 'stream' && streamLive(app.stream) ? ' live-tab' : ''}`, onclick: () => { app.tab = k; renderTabs(); refreshView(); } }, k === 'stream' && streamLive(app.stream) ? 'Stream ● LIVE' : name)));
@@ -96,7 +99,9 @@ const KEY_MODES = { mixer: 'Mixer', assistant: 'Assistant' };
 function renderKeyMode() {
   $('keymode').replaceChildren(...Object.entries(KEY_MODES).map(([k, name]) => h('button', {
     class: app.keyMode === k ? 'on' : '',
-    title: k === 'mixer' ? 'W and S change ISO, A and D Kelvin, Ctrl+W and Ctrl+S Base ISO on the camera on preview, or on the camera picked with the number pad (0 goes back to preview). F1 and F2 put Media Player 1 and 2 on preview; Shift+F1 and Shift+F2 cut them to program' : 'Click a camera or press its number on the number pad, then W and S change its ISO, A and D its Kelvin, Ctrl+W and Ctrl+S its Base ISO',
+    title: !app.keymap ? '' : k === 'mixer'
+      ? `${both('isoUp', 'isoDown')} change ISO, ${both('kelvinUp', 'kelvinDown')} Kelvin, ${both('baseIsoUp', 'baseIsoDown')} Base ISO on the camera on preview, or on the camera picked with ${both('pick1', 'pick2')} and so on (${kn('pick0')} goes back to preview). ${both('mp1Preview', 'mp2Preview')} put Media Player 1 and 2 on preview; ${both('mp1Program', 'mp2Program')} cut them to program`
+      : `Click a camera or pick it with ${both('pick1', 'pick2')} and so on, then ${both('isoUp', 'isoDown')} change its ISO, ${both('kelvinUp', 'kelvinDown')} its Kelvin, ${both('baseIsoUp', 'baseIsoDown')} its Base ISO`,
     onclick: () => {
       // A camera picked in one mode is not carried into the other: Mixer starts on preview again.
       if (app.keyMode !== k) app.selected = null;
@@ -697,16 +702,34 @@ function focusRow(c) {
   return h('div', { class: 'focus-drive' }, h('span', {}, 'Focus'), btn('Closer', 'near'), btn('Further', 'far'));
 }
 
-// Keyboard macros. W and S step ISO on the camera the current mode points at.
-// M turns that camera's display on and opens its menu. While a menu is open, W A S D move,
-// Space selects, and Q or Esc go back a level (closing the menu at the top). Esc with no menu
-// open turns the display off.
-const MACROS = { w: 1, s: -1 };
-const KELVIN = { d: 1, a: -1 }; // D warmer number, A cooler number: one Kelvin step per press
-const MENU_KEYS = { w: 'up', a: 'left', s: 'down', d: 'right', ' ': 'enter', q: 'back', escape: 'escape' };
+// Keyboard shortcuts. What each key does is set in Keyboard shortcuts (keys.js): by default W and S
+// step ISO on the camera the current mode points at, A and D Kelvin, Ctrl+W and Ctrl+S Base ISO, and
+// M turns that camera's display on and opens its menu. While a menu is open the menu shortcuts win
+// (by default W A S D move, Space selects, Q and Esc go back a level, closing the menu at the top);
+// a menu key on a camera with no menu open does its Always job instead.
 // Holding a direction steps at most every MENU_REPEAT_MS, and only after the camera has taken the
 // last key. Repeats that arrive meanwhile are dropped, not queued, so the cursor stops on release.
 const MENU_REPEAT_MS = 250;
+const MENU_DIRS = { menuUp: 'up', menuDown: 'down', menuLeft: 'left', menuRight: 'right', menuEnter: 'enter', menuBack: 'back', menuEscape: 'escape' };
+function setKeymap(saved) {
+  app.keymap = resolveKeymap(saved);
+  app.keyIndex = indexKeymap(app.keymap);
+  renderKeyMode();
+  footText();
+}
+const kn = (id) => keyOf(app.keymap, id);
+const both = (a, b) => `${kn(a)} and ${kn(b)}`;
+function footText() {
+  const mp = [kn('mp1Preview'), kn('mp2Preview')].filter((x) => x !== 'no key');
+  $('foot-left').textContent = mp.length
+    ? `ShotReady only changes a camera for tally or when you ask it to. It changes the switcher only when you press ${mp.join(' or ')} (Media Player 1 or 2 to preview; ${keysOf(app.keymap, 'mp1Program').concat(keysOf(app.keymap, 'mp2Program')).join(' or ') || 'no key'} to program).`
+    : 'ShotReady only changes a camera for tally or when you ask it to. It changes the switcher only when you press a Media Player shortcut.';
+}
+function openShortcuts() {
+  openKeyEditor({ h, modal: $('modal'), current: app.keymap, toast, close: closeModal,
+    exportKeys: (map) => call('keymapExport', map), importKeys: () => call('keymapImport'),
+    save: async (map) => { const saved = await call('setKeymap', map); setKeymap(saved); } });
+}
 const menuHold = { busy: false, last: 0 };
 const osdOn = () => cardsOf(app.result || { labels: [], spares: [] }).some((c) => c.online && c.controls?.find((k) => k.key === 'm.onscreen')?.value === 'on');
 // Number pad 1–9: pick the camera on that label (1 = the first label, Cam-01), in either mode. The
@@ -736,74 +759,39 @@ function stepBaseIso(dir) {
   act(async () => { const r = await call('stepBaseIso', dir, app.selected); if (r) toast(`${r.body}: Base ISO ${r.baseIso}`); });
 }
 
+// One shortcut: what it does in Always.
+function runKey(id) {
+  if (id === 'isoUp' || id === 'isoDown') act(async () => { const r = await call('stepIso', id === 'isoUp' ? 1 : -1, app.selected); if (r) toast(`${r.body}: ISO ${r.iso}`); });
+  else if (id === 'kelvinUp' || id === 'kelvinDown') act(async () => { const r = await call('stepKelvin', id === 'kelvinUp' ? 1 : -1, app.selected); if (r) toast(`${r.body}: ${r.kelvin}`); });
+  else if (id === 'baseIsoUp' || id === 'baseIsoDown') stepBaseIso(id === 'baseIsoUp' ? 1 : -1);
+  else if (id === 'menuOpen') act(async () => { const r = await call('menuKey', 'open', app.selected); if (r) toast(`${r.body}: menu open`); });
+  else if (/^mp[12](Preview|Program)$/.test(id)) {
+    // Media Player 1 or 2 on preview on M/E 1 (Mixer mode), or cut to program. One change per press.
+    act(async () => { const r = await call('cutMediaPlayer', Number(id[2]), id.endsWith('Program') ? 'program' : 'preview'); if (r) toast(`${r.name} ${r.to === 'program' ? 'cut to program' : 'on preview'}`); });
+  } else if (/^pick[0-9]$/.test(id)) numpadSelect(Number(id[4]));
+}
+
 function macroKey(e) {
-  const k = e.key.toLowerCase();
-  if (e.target.closest?.('input, select, textarea, [contenteditable]') || !$('modal').hidden) return;
-  if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyW' || e.code === 'KeyS')) {
-    e.preventDefault();
-    if (!e.repeat) stepBaseIso(e.code === 'KeyW' ? 1 : -1);
-    return;
-  }
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  // e.code names the key itself, so this works with Num Lock on or off.
-  const pad = /^Numpad([0-9])$/.exec(e.code);
-  if (pad) {
-    e.preventDefault();
-    if (!e.repeat) numpadSelect(Number(pad[1]));
-    return;
-  }
-  // F1 and F2: Media Player 1 or 2 on preview on M/E 1 (Mixer mode); with Shift, cut to program.
-  // One change per press.
-  if (e.key === 'F1' || e.key === 'F2') {
-    e.preventDefault();
-    if (e.repeat) return;
-    const n = e.key === 'F1' ? 1 : 2;
-    const to = e.shiftKey ? 'program' : 'preview';
-    act(async () => { const r = await call('cutMediaPlayer', n, to); if (r) toast(`${r.name} ${r.to === 'program' ? 'cut to program' : 'on preview'}`); });
-    return;
-  }
-  if (k === 'm') {
-    if (e.repeat) return;
-    e.preventDefault();
-    act(async () => { const r = await call('menuKey', 'open', app.selected); if (r) toast(`${r.body}: menu open`); });
-    return;
-  }
-  if (MENU_KEYS[k] && osdOn()) {
-    e.preventDefault();
-    // Space, Q and Esc act once per press. A held direction repeats at a steady pace.
-    if (e.repeat && (!'wasd'.includes(k) || menuHold.busy || Date.now() - menuHold.last < MENU_REPEAT_MS)) return;
-    const held = e.repeat;
-    menuHold.busy = true;
-    menuHold.last = Date.now();
-    act(async () => {
-      const r = await call('menuKey', MENU_KEYS[k], app.selected).finally(() => { menuHold.busy = false; });
-      if (r?.did === 'osd off') toast(`${r.body}: display off`);
-      // No menu open: W and S keep their ISO job, and A and D their Kelvin job, one step per press.
-      if (r === null && MACROS[k] && !held) {
-        const iso = await call('stepIso', MACROS[k], app.selected);
-        if (iso) toast(`${iso.body}: ISO ${iso.iso}`);
-      }
-      if (r === null && KELVIN[k] && !held) {
-        const wb = await call('stepKelvin', KELVIN[k], app.selected);
-        if (wb) toast(`${wb.body}: ${wb.kelvin}`);
-      }
-    });
-    return;
-  }
-  if (KELVIN[k] && !e.repeat) {
-    e.preventDefault();
-    act(async () => {
-      const r = await call('stepKelvin', KELVIN[k], app.selected);
-      if (r) toast(`${r.body}: ${r.kelvin}`);
-    });
-    return;
-  }
-  const dir = MACROS[k];
-  if (!dir || e.repeat) return;
+  if (e.target.closest?.('input, select, textarea, [contenteditable]') || !$('modal').hidden || !app.keyIndex) return;
+  // e.code names the key itself, so the number pad works with Num Lock on or off, and keys stay put
+  // whatever the keyboard language.
+  const combo = comboOf(e);
+  if (!combo) return;
+  const menuId = osdOn() ? app.keyIndex.menu.get(combo) : null;
+  const appId = app.keyIndex.app.get(combo);
+  if (!menuId && !appId) return;
   e.preventDefault();
+  if (!menuId) { if (!e.repeat) runKey(appId); return; }
+  // In a menu: select, back and close act once per press; a held direction repeats at a steady pace.
+  if (e.repeat && (!ACTION[menuId].repeat || menuHold.busy || Date.now() - menuHold.last < MENU_REPEAT_MS)) return;
+  const held = e.repeat;
+  menuHold.busy = true;
+  menuHold.last = Date.now();
   act(async () => {
-    const r = await call('stepIso', dir, app.selected);
-    if (r) toast(`${r.body}: ISO ${r.iso}`);
+    const r = await call('menuKey', MENU_DIRS[menuId], app.selected).finally(() => { menuHold.busy = false; });
+    if (r?.did === 'osd off') toast(`${r.body}: display off`);
+    // No menu open on that camera: the key does its Always job, one step per press.
+    if (r === null && appId && !held) runKey(appId);
   });
 }
 
@@ -845,6 +833,135 @@ function toggleAdjust(body) {
   refreshLive();
 }
 
+// The readings under the picture, each a label and its value. Their order, and which are shown, are
+// set in Settings > Camera card readings (app.facts); the grid reads left to right, two per row.
+const FACTS = [
+  // SDI not in the switcher's format is red, as on the Checks tab.
+  { id: 'sdi', label: 'SDI', dd: (c, s) => { const bad = c.results?.find((r) => r.check === 'SDI output' && r.status === 'red'); return h('dd', bad ? { class: 'sdi-bad', title: bad.detail } : {}, fmtVideo(s.output)); } },
+  { id: 'gamma', label: 'Gamma', dd: (c, s) => h('dd', { title: s.gamma }, s.gamma) },
+  { id: 'shutter', label: 'Shutter', dd: (c, s) => h('dd', {}, s.shutterMode === 'speed' ? `1/${s.shutter}` : s.shutterMode) },
+  { id: 'focus', label: 'Focus', dd: (c, s) => h('dd', { title: 'The AF / MF switch on the lens' }, s.lensFocus === 'af' ? 'AF' : s.lensFocus === 'mf' ? 'MF' : '—') },
+  { id: 'wb', label: 'WB', dd: (c, s) => h('dd', {}, s.wbMode === 'kelvin' ? `${s.wbKelvin} K${s.wbTint ? `  ·  Tint ${s.wbTint}` : ''}` : s.wbMode) },
+  { id: 'caf', label: 'Continuous AF', dd: (c, s) => h('dd', { title: 'ON when the camera focus is auto and its auto mode is continuous (c.1.focus=auto, c.1.focus.auto=continuous)' }, s.continuousAf === 'on' ? 'ON' : s.continuousAf === 'off' ? 'OFF' : '—') },
+  // ISO above the Base ISO range is red: a grainy picture that has lost sharpness.
+  { id: 'iso', label: 'ISO', dd: (c, s) => h('dd', {},
+    c.essentials?.isoOver ? h('span', { class: 'iso-over', title: `ISO ${s.iso} is above the Base ISO ${c.essentials.baseIso}: grainy picture, lost sharpness` }, s.iso) : s.iso,
+    h('span', { class: 'nd', title: 'The camera\'s Base ISO. ISO above it is shown red.' }, `  ·  Base ${c.essentials?.baseIso ?? '—'}`)) },
+  { id: 'people', label: 'People Priority', dd: (c, s) => h('dd', { title: DETECT_TIP[s.detect] || s.detect }, DETECT[s.detect] || s.detect || '—') },
+  { id: 'wfm', label: 'WFM', tip: 'Peak and average level, calculated from the camera preview frame', dd: (c) => h('dd', { 'data-wfm': c.body }, fmtWave(app.waves[c.body])) },
+  { id: 'power', label: 'Power', dd: (c, s) => h('dd', { class: s.power?.battery ? 'on-battery' : '', title: s.power ? `The camera reports its power source as ${s.power.source}` : '' }, s.power?.text || '—') },
+  { id: 'sd', label: 'SD Card', dd: (c, s) => sdCards(s.media) },
+  { id: 'rgb', label: 'RGB', tip: 'Peak of each colour, calculated from the camera preview frame', dd: (c) => h('dd', { 'data-rgb': c.body, title: 'Peak of red, green and blue, in percent, from the camera preview frame' }, fmtRgb(app.waves[c.body])) },
+  { id: 'iris', label: 'Iris', dd: (c) => h('dd', { title: c.essentials?.aperture ? 'The f-stop the lens is set to' : 'No lens reported, or the camera does not report its iris' }, c.essentials?.aperture || '—') },
+  // Sensor mode only where the camera reports it. Super 35 stands out: it crops the picture and
+  // changes every lens's field of view.
+  { id: 'sensor', label: 'Sensor', tip: 'The sensor mode: Full frame, or a Super 35 crop', dd: (c) => c.essentials?.sensor ? h('dd', { class: c.essentials.sensor === 'Super 35' ? 'sensor-crop' : '', title: c.essentials.sensor === 'Super 35' ? 'Super 35 crop: the picture is cropped from the middle of the sensor' : 'Full frame' }, c.essentials.sensor) : null },
+];
+const FACT = Object.fromEntries(FACTS.map((f) => [f.id, f]));
+const factsLayout = readingsLayout;
+const isBasic = (id) => BASIC.includes(id);
+const labelOf = (id) => (isBasic(id) ? FACT[id].label : extraLabel(id));
+
+// Settings: the readings laid out as on a card, two per row, with a camera's values. Drag one onto
+// another to put it there, or use the arrows; Hide takes it off every card. Below: more readings to
+// add, and every value the cameras report. A reading no camera reports now says so. Saved at once.
+function factsEditor() {
+  const box = h('div', { class: 'facts-editor' });
+  const state = { values: {}, search: '', open: false };
+  const cards = app.result ? cardsOf(app.result).filter((c) => c.online && c.summary) : [];
+  // A camera's value for a usual reading: the first camera that has one.
+  const basicValue = (id) => {
+    for (const c of cards) { try { const dd = FACT[id].dd(c, c.summary); if (dd) return dd.textContent || '—'; } catch { /* next camera */ } }
+    return null;
+  };
+  const extraValue = (id) => {
+    const vals = Object.fromEntries(Object.entries(state.values).map(([k, v]) => [k, v.value]));
+    return extraText(id, vals);
+  };
+  const valueOf = (id) => (isBasic(id) ? basicValue(id) : extraValue(id));
+  const store = (layout, note) => {
+    app.facts = factsLayout(layout);
+    paint();
+    refreshLive();
+    act(() => call('setCardFacts', app.facts));
+    if (note) toast(note);
+  };
+  const move = (id, to) => { const order = app.facts.order.filter((x) => x !== id); order.splice(to, 0, id); store({ ...app.facts, order }); };
+  const add = (id) => {
+    const order = app.facts.order.filter((x) => x !== id);
+    const shown = order.filter((x) => !app.facts.hidden.includes(x));
+    order.splice(shown.length ? order.indexOf(shown[shown.length - 1]) + 1 : 0, 0, id); // at the end of the card
+    store({ order, hidden: app.facts.hidden.filter((x) => x !== id) });
+  };
+  const notReported = 'No camera reports this now';
+  function paint() {
+    const shown = app.facts.order.filter((id) => !app.facts.hidden.includes(id));
+    const tile = (id, i) => {
+      const v = valueOf(id);
+      return h('div', {
+        class: `fact-tile${v === null ? ' unreported' : ''}`, draggable: 'true', 'data-fact': id, title: v === null ? `${notReported}: it stays empty on the cards` : 'Drag onto another reading to put it there',
+        ondragstart: (e) => { e.dataTransfer.setData('text/x-shotready-fact', id); e.dataTransfer.effectAllowed = 'move'; },
+        ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add('drop'); },
+        ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+        ondrop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('drop'); const from = e.dataTransfer.getData('text/x-shotready-fact'); if (app.facts.order.includes(from) && from !== id) move(from, app.facts.order.indexOf(id)); },
+      },
+      h('span', { class: 'grip' }, '⠿'), h('span', { class: `fact-label${rawKey(id) ? ' mono' : ''}` }, labelOf(id)), h('span', { class: 'fact-value' }, v === null ? 'not reported' : v),
+      h('span', { class: 'fact-btns' },
+        h('button', { class: 'small', disabled: i === 0, 'aria-label': `Move ${labelOf(id)} earlier`, onclick: () => move(id, app.facts.order.indexOf(shown[i - 1])) }, '←'),
+        h('button', { class: 'small', disabled: i === shown.length - 1, 'aria-label': `Move ${labelOf(id)} later`, onclick: () => move(id, app.facts.order.indexOf(shown[i + 1])) }, '→'),
+        h('button', { class: 'small', 'aria-label': `Hide ${labelOf(id)}`, onclick: () => store({ ...app.facts, hidden: [...app.facts.hidden, id] }) }, 'Hide')));
+    };
+    const hidden = app.facts.order.filter((id) => app.facts.hidden.includes(id));
+    const chip = (id) => {
+      const v = valueOf(id);
+      return h('button', { class: `small fact-add${v === null ? ' unreported' : ''}`, 'aria-label': `Show ${labelOf(id)}`, title: v === null ? `${notReported}. It can still go on the cards, for cameras that do.` : `Add to the cards: ${v}`, onclick: () => add(id) },
+        `+ ${labelOf(id)}`, h('span', { class: 'fact-sample' }, v === null ? 'not reported' : v));
+    };
+    const q = state.search.trim().toLowerCase();
+    const used = new Set(app.facts.order.filter((id) => !app.facts.hidden.includes(id)).map(rawKey).filter(Boolean));
+    const rawRows = !state.open ? [] : Object.entries(state.values).filter(([k, v]) => !q || `${k} ${v.value}`.toLowerCase().includes(q)).sort(([a], [b]) => a.localeCompare(b));
+    const defaults = JSON.stringify(factsLayout(null));
+    box.replaceChildren(
+      h('p', { class: 'hint' }, 'The readings under each camera\'s picture, laid out as on the card: left to right, two to a row, with a camera\'s values. Drag a reading onto another to put it in that place, or use the arrows; Hide takes it off every card. Changes show on the cards at once and are kept. A reading marked not reported is one no connected camera sends (the C80 does not send its sensor mode, for example): it stays empty, or is left out, on the cards.'),
+      h('div', { class: 'fact-grid' }, shown.map(tile)),
+      hidden.length ? h('div', { class: 'fact-hidden' }, h('span', { class: 'dim' }, 'More readings: '), hidden.map(chip)) : null,
+      h('details', { class: 'fact-raw', open: state.open, ontoggle: (e) => { if (state.open !== e.target.open) { state.open = e.target.open; paint(); } } },
+        h('summary', {}, `Every value the cameras report (${Object.keys(state.values).length})`),
+        h('p', { class: 'hint' }, 'Each value under the camera\'s own name, as it reports it. Add any of them to the cards. Its lists of choices and limits are left out.'),
+        h('input', { type: 'search', placeholder: 'Search, e.g. knee or tally', 'aria-label': 'Search camera values', value: state.search, oninput: (e) => { state.search = e.target.value; paint(); const f = box.querySelector('input[aria-label="Search camera values"]'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }),
+        h('div', { class: 'fact-raw-list' }, h('table', {}, h('tbody', {}, rawRows.map(([k, v]) => h('tr', {},
+          h('td', { class: 'mono' }, k), h('td', { title: v.value }, v.value || '(empty)'), h('td', { class: 'dim' }, `${v.cameras} camera${v.cameras === 1 ? '' : 's'}`),
+          h('td', {}, used.has(k) ? h('span', { class: 'tag-ok' }, 'On the cards') : h('button', { class: 'small', 'aria-label': `Add ${k}`, onclick: () => add(`raw:${k}`) }, '+ Add')))))))),
+      h('div', { class: 'vo-row' }, h('button', { class: 'small', disabled: JSON.stringify(app.facts) === defaults, onclick: () => store(null, 'Camera card readings back to the default') }, 'Back to the default')));
+  }
+  paint();
+  call('cameraValues').then((v) => { state.values = v || {}; paint(); }).catch(() => {});
+  return box;
+}
+
+function factsList(c) {
+  const s = c.summary;
+  const shown = app.facts.order.filter((id) => !app.facts.hidden.includes(id));
+  const kids = [];
+  shown.forEach((id, i) => {
+    let dt, dd;
+    if (isBasic(id)) {
+      const f = FACT[id];
+      dd = f.dd(c, s);
+      dt = h('dt', f.tip ? { title: f.tip } : {}, f.label);
+    } else {
+      const v = extraText(id, c.extra);
+      dt = h('dt', { title: rawKey(id) ? `The camera's ${rawKey(id)}` : '' }, extraLabel(id));
+      dd = h('dd', { title: v === null ? 'This camera does not report it' : v }, v === null ? '—' : v);
+    }
+    // Not reported (Sensor on some cameras): an empty place keeps the readings after it where they
+    // are on every card; at the end nothing is needed.
+    if (!dd) { if (i < shown.length - 1) kids.push(h('dt', { class: 'gap' }), h('dd', { class: 'gap' })); return; }
+    kids.push(dt, dd);
+  });
+  return h('dl', { class: 'facts' }, kids);
+}
+
 function card(c) {
   const s = c.summary;
   const all = [...c.results, ...(c.checks || [])];
@@ -863,32 +980,7 @@ function card(c) {
       labelSelect(c)),
     h('div', { class: 'sub-line', title: s?.lens }, `${c.ip}${s ? ` · ${s.model} · ${shortLens(s.lens)}` : ''}`),
     feed.wrap,
-    s ? h('dl', { class: 'facts' },
-      // SDI not in the switcher's format is red, as on the Checks tab.
-      h('dt', {}, 'SDI'), (() => {
-        const bad = c.results?.find((r) => r.check === 'SDI output' && r.status === 'red');
-        return h('dd', bad ? { class: 'sdi-bad', title: bad.detail } : {}, fmtVideo(s.output));
-      })(),
-      h('dt', {}, 'Gamma'), h('dd', { title: s.gamma }, s.gamma),
-      h('dt', {}, 'Shutter'), h('dd', {}, s.shutterMode === 'speed' ? `1/${s.shutter}` : s.shutterMode),
-      h('dt', {}, 'Focus'), h('dd', { title: 'The AF / MF switch on the lens' }, s.lensFocus === 'af' ? 'AF' : s.lensFocus === 'mf' ? 'MF' : '—'),
-      h('dt', {}, 'WB'), h('dd', {}, s.wbMode === 'kelvin' ? `${s.wbKelvin} K${s.wbTint ? `  ·  Tint ${s.wbTint}` : ''}` : s.wbMode),
-      h('dt', {}, 'Continuous AF'), h('dd', { title: 'ON when the camera focus is auto and its auto mode is continuous (c.1.focus=auto, c.1.focus.auto=continuous)' }, s.continuousAf === 'on' ? 'ON' : s.continuousAf === 'off' ? 'OFF' : '—'),
-      // ISO above the Base ISO range is red: a grainy picture that has lost sharpness.
-      h('dt', {}, 'ISO'), h('dd', {},
-        c.essentials?.isoOver ? h('span', { class: 'iso-over', title: `ISO ${s.iso} is above the Base ISO ${c.essentials.baseIso}: grainy picture, lost sharpness` }, s.iso) : s.iso,
-        h('span', { class: 'nd', title: 'The camera\'s Base ISO. ISO above it is shown red.' }, `  ·  Base ${c.essentials?.baseIso ?? '—'}`)),
-      h('dt', {}, 'People Priority'), h('dd', { title: DETECT_TIP[s.detect] || s.detect }, DETECT[s.detect] || s.detect || '—'),
-      h('dt', { title: 'Peak and average level, calculated from the camera preview frame' }, 'WFM'), h('dd', { 'data-wfm': c.body }, fmtWave(app.waves[c.body])),
-      h('dt', {}, 'Power'), h('dd', { class: s.power?.battery ? 'on-battery' : '', title: s.power ? `The camera reports its power source as ${s.power.source}` : '' }, s.power?.text || '—'),
-      h('dt', {}, 'SD Card'), sdCards(s.media),
-      h('dt', { title: 'Peak of each colour, calculated from the camera preview frame' }, 'RGB'), h('dd', { 'data-rgb': c.body, title: 'Peak of red, green and blue, in percent, from the camera preview frame' }, fmtRgb(app.waves[c.body])),
-      // Iris on a row of its own, so the readings above keep their places.
-      h('dt', { class: 'row-start' }, 'Iris'), h('dd', { title: c.essentials?.aperture ? 'The f-stop the lens is set to' : 'No lens reported, or the camera does not report its iris' }, c.essentials?.aperture || '—'),
-      // Sensor mode, beside Iris, only where the camera reports it. Super 35 stands out: it crops the
-      // picture and changes every lens's field of view.
-      ...(c.essentials?.sensor ? [h('dt', { title: 'The sensor mode: Full frame, or a Super 35 crop' }, 'Sensor'),
-        h('dd', { class: c.essentials.sensor === 'Super 35' ? 'sensor-crop' : '', title: c.essentials.sensor === 'Super 35' ? 'Super 35 crop: the picture is cropped from the middle of the sensor' : 'Full frame' }, c.essentials.sensor)] : [])) : null,
+    s ? factsList(c) : null,
     c.spare ? h('div', { class: 'spare-note' }, c.online ? 'Spare: not counted in the verdict until it has a label.' : 'Spare and offline.') : null,
     c.online && c.controls?.length && app.adjust.has(c.body) ? adjustPanel(c) : null,
     h('div', { class: 'card-actions' },
@@ -1428,6 +1520,10 @@ async function renderSettings() {
         h('tbody', {}, ipRows.map((r) => h('tr', {}, h('td', {}, h('strong', {}, r.id)), h('td', {}, r.on), h('td', {}, r.port), h('td', {}, r.status))))),
       h('p', {}, 'Send the stream to this computer: ', ipAddresses),
       h('p', { class: 'hint' }, 'On each camera, in its IP streaming settings: protocol UDP or RTP, destination address one of the addresses above (the one on the cameras\' network), port as in this table, 1920x1080, 9 Mbps. Then start IP streaming on the camera, tick IP video here and press Save. The first time, Windows may ask whether ShotReady may use the network: allow it on private networks. The waveform still reads a single picture now and then. Picture off on a card stops showing the stream, but the camera keeps sending it until its streaming is stopped.')),
+    h('div', { class: 'section' }, h('h2', {}, 'Camera card readings'), factsEditor()),
+    h('div', { class: 'section' }, h('h2', {}, 'Keyboard shortcuts'),
+      h('p', { class: 'hint' }, `See every key on a drawing of the keyboard and change what it does: ${both('isoUp', 'isoDown')} for ISO, ${both('mp1Preview', 'mp2Preview')} for the Media Players, and the rest. Also at the bottom right of the window, beside the version.`),
+      h('button', { onclick: openShortcuts }, 'Keyboard shortcuts…')),
     h('div', { class: 'section' }, h('h2', {}, 'Phone view'), mobileBox.el),
     h('div', { class: 'section' }, h('h2', {}, 'Monitoring LUTs'),
       h('p', { class: 'hint' }, 'A LUT for each Log gamma, shown over the pictures in ShotReady only: nothing is sent to the cameras, and the waveform still reads the Log picture. Turn it on for a camera with the LUT button on its card; each camera uses the LUT for the gamma it is set to. The graphics card applies it to every frame.'),
@@ -1633,6 +1729,121 @@ function screenSection(s, send, describe, isChosen) {
     s.error ? h('p', { class: 'err' }, s.error) : null,
     s.outputNote ? h('p', { class: 'warn-text' }, s.outputNote) : null,
     h('p', { class: 'hint' }, `Every frame of the screen goes through the LUT on the graphics card, as a clip does, cursor included. Pick the same display as the output (with one display, that is the only choice) and ShotReady covers it with its own picture through the LUT, so what you see is what goes out; the window is kept out of the capture, which needs Windows 10 version 2004 or later. ${s.shortcut ? `${s.shortcut} turns the screen output off from any app.` : 'Another app holds Ctrl+Shift+F12, so turn the screen output off here.'} The inverse LUT and monitoring LUTs keep their input and output ranges from where they are loaded.`));
+}
+
+// ---------- stills to Log ----------
+// Ordinary pictures (Rec.709 / sRGB) turned into Canon Log 2 copies through a 709-to-Log LUT, on the
+// graphics card in a thread of this window (stills-worker.js). Copies are saved as name_CLog2 beside
+// the originals or in a chosen folder; originals are never changed. Separate from all the video.
+const stills = { items: [], busy: false, worker: null, ids: 0, waiting: new Map() };
+
+function stillsWorker() {
+  if (stills.worker) return stills.worker;
+  stills.worker = new Worker('stills-worker.js');
+  stills.worker.onmessage = (e) => { const w = stills.waiting.get(e.data.id); stills.waiting.delete(e.data.id); w?.(e.data); };
+  stills.worker.onerror = (e) => { e.preventDefault?.(); for (const w of stills.waiting.values()) w({ error: e.message || 'the converter stopped' }); stills.waiting.clear(); stills.worker = null; };
+  return stills.worker;
+}
+
+function addStills(paths) {
+  const known = new Set(stills.items.map((x) => x.path));
+  for (const path of paths) {
+    if (!path || known.has(path)) continue;
+    if (!/\.(jpe?g|png|webp|bmp)$/i.test(path)) { toast(`${path.split(/[\\/]/).pop()}: only JPEG, PNG, WebP and BMP pictures`, true); continue; }
+    stills.items.push({ path, name: path.split(/[\\/]/).pop(), state: 'waiting' });
+    known.add(path);
+  }
+  paintStills();
+}
+
+async function convertStills() {
+  if (stills.busy) return;
+  const todo = stills.items.filter((x) => x.state === 'waiting' || x.state === 'failed');
+  if (!todo.length) { toast('Add pictures first'); return; }
+  let lut;
+  try { lut = await call('stillsLutData'); } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), true); return; }
+  stills.busy = true;
+  paintStills();
+  for (const item of todo) {
+    item.state = 'converting';
+    item.error = null;
+    paintStills();
+    try {
+      const bytes = await call('stillsRead', item.path);
+      const type = await call('stillsType', item.path);
+      const id = ++stills.ids;
+      const res = await new Promise((done) => { stills.waiting.set(id, done); stillsWorker().postMessage({ id, bytes, type, lut }, [bytes.buffer]); });
+      if (res.error) throw new Error(res.error);
+      item.out = await call('stillsSave', item.path, new Uint8Array(res.bytes));
+      item.state = 'done';
+    } catch (e) {
+      item.state = 'failed';
+      item.error = String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+    }
+    paintStills();
+  }
+  stills.busy = false;
+  paintStills();
+  const done = todo.filter((x) => x.state === 'done').length;
+  toast(`${done} of ${todo.length} picture${todo.length === 1 ? '' : 's'} converted to C-Log2`, done < todo.length);
+}
+
+function paintStills() {
+  const list = $('stills-list');
+  if (!list) return;
+  list.replaceChildren(...(stills.items.length ? [h('table', { class: 'stills' }, h('tbody', {}, stills.items.map((x) => h('tr', {},
+    h('td', { title: x.path }, h('strong', {}, x.name)),
+    h('td', { class: x.state === 'done' ? 'tag-ok' : x.state === 'failed' ? 'err' : 'empty', 'data-still': x.name },
+      x.state === 'done' ? `✓ saved as ${x.out.split(/[\\/]/).pop()}` : x.state === 'failed' ? x.error : x.state === 'converting' ? 'Converting…' : 'Waiting'),
+    h('td', {}, x.state === 'done' ? h('button', { class: 'small', onclick: () => call('stillsReveal', x.out) }, 'Show') : null,
+      !stills.busy && x.state !== 'converting' ? h('button', { class: 'small', title: 'Take off the list', onclick: () => { stills.items = stills.items.filter((y) => y !== x); paintStills(); } }, '✕') : null)))))]
+    : [h('p', { class: 'empty' }, 'No pictures yet: Add pictures…, or drop them here.')]));
+  const go = $('stills-go');
+  if (go) { go.disabled = stills.busy || !stills.items.some((x) => x.state === 'waiting' || x.state === 'failed'); go.textContent = stills.busy ? 'Converting…' : 'Convert to C-Log2'; }
+}
+
+async function renderStills() {
+  const st = await act(() => call('stillsStatus'));
+  if (!st || app.tab !== 'stills') return;
+  const set = async (o) => { const r = await act(() => call('stillsSet', o)); if (r) renderStills(); };
+  const named = (l) => (l ? ` (${l.name})` : ': none loaded');
+  const lutSel = h('select', { 'aria-label': 'Stills LUT', onchange: (e) => set({ lut: e.target.value }) },
+    h('option', { value: 'video', selected: st.lut === 'video' }, `The Video out inverse LUT${named(st.video)}`),
+    h('option', { value: 'own', selected: st.lut === 'own' }, `A LUT of its own${named(st.own)}`));
+  const own = st.own;
+  const range = (which) => h('select', { 'aria-label': `Stills LUT ${which}`, disabled: !own, onchange: async () => { const r = await act(() => call('stillsLutRange', inSel.value, outSel.value)); if (r) renderStills(); } },
+    h('option', { value: 'full', selected: own?.[which] !== 'legal' }, 'Full'), h('option', { value: 'legal', selected: own?.[which] === 'legal' }, 'Legal (video levels)'));
+  const inSel = range('input'), outSel = range('output');
+  const missing = st.lut === 'own' ? !own : !st.video;
+  const drop = h('div', { class: 'stills-drop', id: 'stills-drop',
+    ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); },
+    ondragleave: () => drop.classList.remove('over'),
+    ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); addStills([...e.dataTransfer.files].map((f) => api.pathFor?.(f)).filter(Boolean)); } },
+  h('div', { id: 'stills-list' }));
+  show(scrollNow(), h('div', { class: 'form' },
+    h('div', { class: 'section' }, h('h2', {}, 'Stills to Log'),
+      h('p', { class: 'hint' }, 'Turns ordinary pictures (JPEG, PNG, WebP, BMP in Rec.709 / sRGB) into Canon Log 2 copies, through a Rec.709-to-Log LUT, for graphics and photos that must sit with the cameras. Each copy is saved as name_CLog2 next to the original or in the folder below; the originals are not changed. This has nothing to do with the cameras or the video outputs.')),
+    h('div', { class: 'section' }, h('h2', {}, 'LUT'),
+      h('div', { class: 'vo-row' }, h('label', {}, 'Convert through ', lutSel)),
+      st.lut === 'own' ? h('div', { class: 'vo-row' },
+        own ? h('strong', {}, `${own.name} (${own.size}-point)`) : h('span', { class: 'err' }, 'None loaded'),
+        h('button', { onclick: async () => { const r = await act(() => call('stillsLutLoad')); if (r) renderStills(); } }, own ? 'Replace…' : 'Load .cube…'),
+        own ? h('button', { onclick: async () => { const r = await act(() => call('stillsLutClear')); if (r) renderStills(); } }, 'Remove') : null,
+        h('label', {}, 'LUT input ', inSel), h('label', {}, 'LUT output ', outSel)) : null,
+      missing ? h('p', { class: 'err' }, st.lut === 'own' ? 'Load a .cube LUT (Rec.709 to Canon Log 2) above.' : 'No inverse LUT is loaded under Video out: load one there, or pick A LUT of its own.') : null,
+      h('p', { class: 'hint' }, 'The Video out inverse LUT keeps the input and output ranges set under Video out, so a still and a clip through it match. A LUT exported from DaVinci Resolve is usually full and full.')),
+    h('div', { class: 'section' }, h('h2', {}, 'Pictures'),
+      h('div', { class: 'vo-row' },
+        h('button', { onclick: async () => { const p = await act(() => call('stillsPick')); if (p) addStills(p); } }, 'Add pictures…'),
+        h('button', { class: 'primary', id: 'stills-go', onclick: convertStills }, 'Convert to C-Log2'),
+        h('button', { class: 'small', onclick: () => { if (!stills.busy) { stills.items = stills.items.filter((x) => x.state === 'converting'); paintStills(); } } }, 'Clear list')),
+      drop,
+      h('div', { class: 'vo-row' }, h('span', {}, 'Save to: '),
+        h('strong', { class: st.folder ? 'mono sel' : null }, st.folder || 'next to each original'),
+        h('button', { class: 'small', onclick: async () => { const r = await act(() => call('stillsFolder')); if (r) renderStills(); } }, 'Choose folder…'),
+        st.folder ? h('button', { class: 'small', onclick: () => set({ folder: null }) }, 'Next to the originals') : null),
+      h('p', { class: 'hint' }, 'JPEGs stay JPEG (quality 95); other pictures become PNG, transparency kept. Copies are 8-bit, as the originals are, and do not keep the camera data (EXIF) of the original. Colour profiles in the files are not applied: pictures are taken as Rec.709 / sRGB.'))));
+  paintStills();
 }
 
 // ---------- live stream ----------
@@ -1854,7 +2065,7 @@ function showUpdate(r) {
 // ---------- start ----------
 async function start() {
   const init = await call('init');
-  Object.assign(app, { luts: init.luts || app.luts, lutOn: { ...init.luts?.on }, profiles: init.profiles, profile: init.profile, switcher: init.switcher, bodies: init.bodies, atem: init.atem, result: init.result, waves: { ...init.waves }, feedBase: init.feed, focus: { ...init.focus }, order: init.cardOrder || [], keyMode: init.keyMode || 'mixer' });
+  Object.assign(app, { luts: init.luts || app.luts, lutOn: { ...init.luts?.on }, profiles: init.profiles, profile: init.profile, switcher: init.switcher, bodies: init.bodies, atem: init.atem, result: init.result, waves: { ...init.waves }, feedBase: init.feed, focus: { ...init.focus }, order: init.cardOrder || [], keyMode: init.keyMode || 'mixer', facts: factsLayout(init.cardFacts) });
   $('demo').hidden = !init.demo;
   $('auto').checked = init.autoRefresh;
   $('auto-text').textContent = 'Live';
@@ -1862,7 +2073,9 @@ async function start() {
   $('update-btn').onclick = checkUpdates;
   renderTabs();
   renderSwitcher();
-  renderKeyMode();
+  setKeymap(init.keymap);
+  navigator.keyboard?.getLayoutMap?.().then((m) => { useLayout(m); footText(); renderKeyMode(); }).catch(() => {});
+  $('keys-btn').onclick = openShortcuts;
   renderProfile();
   refreshView();
   const showBar = (on) => { $('bar-toggle').classList.toggle('on', on); $('bar-toggle').onclick = () => act(() => call('setBar', !on)); };

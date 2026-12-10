@@ -41,6 +41,7 @@ The installed app shows demo mode when started with `ShotReady.exe --demo`.
 | Phone view | The cameras' pictures, tally and essentials on a phone or tablet on the same network, read-only |
 | Video out | Plays a video to the HDMI display through your inverse LUT, audio to the audio jack, or sends a screen live through any LUT |
 | Stream | Streams the program live to YouTube, a Zoom webinar or event, or any RTMP server |
+| Stills to Log | Turns ordinary JPEG or PNG pictures into Canon Log 2 copies through a Rec.709-to-Log LUT |
 | Bar | Always-on-top strip with WB, ISO, shutter, aperture, digital IS and waveform per camera. Drag to move, drag an edge to resize, toggle with the **Bar** button |
 | Bodies | Online status, IP, MAC, firmware and lens of every body |
 | Label sheet | Label, body, IP and lens for RCCA and operators: copy, CSV or print |
@@ -203,6 +204,21 @@ The link carries a key, kept between runs: anyone with the link can watch. **New
 and phones with the old link stop working. **Phone view on** turns it off. Settings shows how many
 phones are watching.
 
+## Camera card readings
+
+The readings under each camera's picture (SDI, Gamma, Shutter, ISO, WB, Iris, SD Card and the rest)
+can be put in any order in **Settings > Camera card readings**. It shows them as on a card, left to right,
+two to a row, with a live camera's values: drag one onto another to put it there, or use **←** and
+**→**. **Hide** leaves a reading off every card, and **+** brings it back. Changes show on the cards at
+once and are kept; **Back to the default** undoes them all.
+
+Besides the usual readings, **More readings** offers named ones off the card until added: Lens, ND,
+Codec, Recording, Timecode, Digital IS, Tele-converter, Focus mode, AF frame, Knee, Black level, Look
+file, View Assist, Tally lamp, Battery, Power voltage, Model, Firmware and more. **Every value the
+cameras report** lists everything the connected cameras send, under the camera's own names, to add any
+of them. A reading no connected camera reports is marked *not reported*: a C80 does not send its sensor
+mode, for example, so Sensor stays off its card (the demo's simulated cameras do send one).
+
 ## Keyboard
 
 With the ShotReady window in front, **W** raises and **S** lowers ISO by one step, **D** raises and
@@ -227,6 +243,26 @@ only, and only with the ATEM connected. These keys are the only thing ShotReady 
 switcher.
 
 While a camera's menu is open (see Camera menu), W A S D move in the menu instead.
+
+### Changing the keys
+
+The keys above are the defaults. **Keyboard shortcuts** (bottom right of the window, or in Settings)
+shows a drawing of the keyboard with what every key does: purple keys work always, green ones while a
+camera menu is open, and keys with both are split. Hold Ctrl, Alt or Shift, or click them, to see those
+layers; click or press a key to list everything it does with each modifier.
+
+- Give a command a key by dragging it from the list onto the drawing, or with **+** and then pressing
+  the key (with Ctrl, Alt or Shift if wanted). Up to 4 keys per command; **×** takes one off.
+- A key does one thing per scope. If it is taken, ShotReady says by what and asks before moving it. The
+  same key can do one thing always and another while a menu is open, as W does by default.
+- Search finds commands by name or by key (`ctrl+w`, `F1`). **↺** puts one command back on its
+  default key, **Reset all to defaults** all of them. Nothing changes until **Save**.
+- **Export…** saves the shortcuts (as shown, saved or not) to a `.json` file; **Import…** on another
+  computer loads it into the window, kept on **Save**. A file from an older or newer ShotReady works:
+  commands it does not know are skipped, and commands it lacks keep their default keys.
+- Keys are the keys' positions, so they stay put whatever the keyboard language. Tab, Caps Lock, Num Lock,
+  the Windows keys and the modifiers alone cannot be used; Alt+F4 and Ctrl+Shift+F12 (screen output off)
+  are kept.
 
 ## HDMI View Assist
 
@@ -524,6 +560,15 @@ It runs faster than real time and never slows the app or the output down:
 
 Pre-processing takes MP4 files (H.264 or HEVC; also `.mov` with those). The copy is H.264 at the clip's
 own size and frame rate (about 60 Mbit/s for 4K, 25 for HD), with the sound copied as it is.
+
+## Stills to Log
+
+The **Stills to Log** tab turns ordinary pictures (JPEG, PNG, WebP, BMP, in Rec.709 / sRGB) into Canon Log 2 copies, for graphics or photos that have to be graded with the camera footage. It has nothing to do with the cameras, the live view or Video out.
+
+- **LUT**: by default the inverse LUT already loaded under Video out (for example `709-Clog2-V1.cube`), with the ranges set there, so a still and a clip through it match. Or pick **A LUT of its own** and load any Rec.709 → Canon Log 2 `.cube`, with its own input and output range.
+- **Add pictures…** or drop them on the list, then **Convert to C-Log2**. Each picture is converted at full size on the graphics card, in a thread of its own, and the result is listed with **Show** to open its folder.
+- Copies are saved as `name_CLog2.jpg` / `name_CLog2.png` next to each original, or in a folder chosen with **Choose folder…**. An existing file is never overwritten (`name_CLog2-2`, `-3`, …) and the originals are not changed.
+- JPEGs stay JPEG (quality 95); other pictures become PNG, transparency kept. Copies are 8-bit like the originals, are taken as Rec.709 / sRGB (embedded colour profiles are not applied) and do not keep the original's EXIF data.
 
 ## Live stream
 

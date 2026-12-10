@@ -1,7 +1,7 @@
 // Smoke test: drives the real Electron app in demo mode and takes screenshots.
 // Usage: npm run test:e2e [-- screenshotDir]
 import { _electron as electron } from 'playwright-core';
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { readMp4 } from '../src/core/mp4.mjs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,7 +24,7 @@ writeFileSync(redLut, ['LUT_3D_SIZE 2', ...Array(8).fill('1.0 0.0 0.0')].join('\
 // Chromium's software GPU stands in for a graphics card, so the LUT view runs on a test machine too.
 const app = await electron.launch({
   executablePath: electronPath, args: ['.', '--demo', `--data-dir=${data}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-  env: { ...process.env, SHOTREADY_TEST_LUT: redLut, SHOTREADY_TEST_PLAYOUT: '1', SHOTREADY_TEST_VIDEO: `${resolve('test/fixtures/bars.webm')}|${resolve('test/fixtures/bars.mp4')}`, SHOTREADY_TEST_PLAYOUT_LUT: redLut, SHOTREADY_TEST_SCREEN_LUT: redLut, SHOTREADY_TEST_STREAM_AUDIO: 'opus' },
+  env: { ...process.env, SHOTREADY_TEST_LUT: redLut, SHOTREADY_TEST_PLAYOUT: '1', SHOTREADY_TEST_VIDEO: `${resolve('test/fixtures/bars.webm')}|${resolve('test/fixtures/bars.mp4')}`, SHOTREADY_TEST_PLAYOUT_LUT: redLut, SHOTREADY_TEST_SCREEN_LUT: redLut, SHOTREADY_TEST_STREAM_AUDIO: 'opus', SHOTREADY_TEST_STILLS_LUT: redLut, SHOTREADY_TEST_KEYS_FILE: join(data, 'shortcuts.json'), SHOTREADY_TEST_STILLS: `${join(data, 'still-a.png')}|${join(data, 'still-b.jpg')}` },
 });
 const pageOf = async (name) => {
   for (let i = 0; i < 300; i++) {
@@ -380,6 +380,110 @@ try {
   assert.equal(await win.locator('.card.selected').count(), 0);
   ok('number pad in Mixer mode: picks a camera for the keys, never one on program, and 0 goes back to preview');
 
+  // Keyboard shortcuts: the drawing shows what each key does; a key is moved, a clash asks first,
+  // the new key works at once after Save, and Reset all puts the defaults back.
+  await win.locator('#keys-btn').click();
+  await win.waitForSelector('.kb-dialog', { timeout: 5000 });
+  assert.match(await win.locator('.kb-key[data-code="KeyW"]').getAttribute('class'), /\bboth\b/, 'W: ISO up, and up in a menu');
+  assert.match(await win.locator('.kb-key[data-code="KeyW"]').textContent(), /ISO up \/ Menu: up/);
+  await win.locator('.kb-mods button', { hasText: 'Ctrl' }).click();
+  assert.match(await win.locator('.kb-key[data-code="KeyW"]').textContent(), /Base ISO up/, 'the Ctrl layer');
+  await win.locator('.kb-mods button', { hasText: 'Ctrl' }).click();
+  await win.locator('input[aria-label="Search shortcuts"]').fill('kelvin up');
+  assert.equal(await win.locator('.kb-row').count(), 1);
+  await win.locator('button[aria-label="Add a shortcut to Kelvin up"]').click();
+  await win.keyboard.press('k');
+  await win.waitForSelector('.kb-row[data-action="kelvinUp"] .kb-chip:has-text("K")', { timeout: 3000 });
+  await win.locator('button[aria-label="Take D off Kelvin up"]').click();
+  await win.locator('input[aria-label="Search shortcuts"]').fill('');
+  await win.locator('button[aria-label="Add a shortcut to ISO up"]').click();
+  await win.keyboard.press('Control+s');
+  await win.waitForFunction(() => /Ctrl\+S is already Base ISO down/.test(document.querySelector('.kb-msg').textContent), null, { timeout: 3000 });
+  await win.locator('.kb-msg button', { hasText: 'Keep it as it is' }).click();
+  assert.equal(await win.locator('.kb-row[data-action="baseIsoDown"] .kb-chip').count(), 1, 'kept on Base ISO down');
+  await win.locator('.kb-key[data-code="KeyK"]').click();
+  await win.locator('.kb-dialog button', { hasText: 'Export…' }).click();
+  await win.waitForFunction(() => /Exported to shortcuts\.json \(with the changes not saved yet\)/.test(document.querySelector('.kb-msg').textContent), null, { timeout: 3000 });
+  const exported = JSON.parse(readFileSync(join(data, 'shortcuts.json'), 'utf8'));
+  assert.equal(exported.kind, 'keyboard-shortcuts');
+  assert.deepEqual(exported.keys.kelvinUp, ['KeyK']);
+  assert.deepEqual(exported.keys.baseIsoDown, ['Ctrl+KeyS']);
+  await win.screenshot({ path: join(shots, '13-shortcuts.png') }).catch(() => {});
+  assert.match(await win.locator('.kb-detail').textContent(), /Key: K.*None.*Kelvin up/);
+  await win.locator('.kb-dialog button', { hasText: /^Save$/ }).click();
+  await win.waitForFunction(() => document.getElementById('modal').hidden, null, { timeout: 3000 });
+  await win.locator('#tabs button', { hasText: 'Dashboard' }).focus();
+  await win.keyboard.press('k');
+  await toastIs(/^C80-\d: \d+ K$|highest Kelvin/);
+  await win.evaluate(() => { document.getElementById('toast').textContent = ''; });
+  await win.keyboard.press('d');
+  await sleep(400);
+  assert.doesNotMatch(await win.locator('#toast').textContent(), /Kelvin|\d+ K$/, 'D no longer steps Kelvin');
+  await win.locator('#keys-btn').click();
+  await win.locator('.kb-dialog button', { hasText: 'Reset all to defaults' }).click();
+  await win.locator('.kb-dialog button', { hasText: /^Save$/ }).click();
+  await win.waitForFunction(() => document.getElementById('modal').hidden, null, { timeout: 3000 });
+  await win.locator('#tabs button', { hasText: 'Dashboard' }).focus();
+  await win.keyboard.press('a');
+  await toastIs(/^C80-\d: \d+ K$/);
+  // Import, as on another computer: the file's shortcuts go into the editor, kept only on Save.
+  await win.locator('#keys-btn').click();
+  await win.locator('.kb-dialog button', { hasText: 'Import…' }).click();
+  await win.waitForFunction(() => /Imported shortcuts\.json \(ShotReady [\d.]+\): 1 command changed\. Save to keep them\./.test(document.querySelector('.kb-msg').textContent), null, { timeout: 3000 });
+  assert.equal(await win.locator('.kb-row[data-action="kelvinUp"] .kb-chip').textContent(), 'K×');
+  await win.screenshot({ path: join(shots, '14-shortcuts-import.png') }).catch(() => {});
+  await win.locator('.kb-dialog button', { hasText: /^Cancel$/ }).click();
+  await win.waitForFunction(() => /Changes not saved/.test(document.querySelector('.kb-msg').textContent), null, { timeout: 3000 });
+  await win.locator('.kb-dialog button', { hasText: /^Cancel$/ }).click();
+  await win.waitForFunction(() => document.getElementById('modal').hidden, null, { timeout: 3000 });
+  writeFileSync(join(data, 'shortcuts.json'), '{"not":"shortcuts"}');
+  await win.locator('#keys-btn').click();
+  await win.locator('.kb-dialog button', { hasText: 'Import…' }).click();
+  await win.waitForFunction(() => /That is not a ShotReady shortcuts file/.test(document.querySelector('.kb-msg').textContent), null, { timeout: 3000 });
+  await win.locator('.kb-dialog button', { hasText: /^Cancel$/ }).click();
+  ok('keyboard shortcuts: exported to a file and imported again (kept only on Save), a wrong file refused');
+  ok('keyboard shortcuts: drawn per modifier, a key moved with +, a clash asks first, works at once after Save, and Reset all');
+
+  // Camera card readings: reordered by dragging in Settings, one hidden, shown so on every card, and back.
+  const factOrder = (body) => card(body).locator('.facts dt').evaluateAll((d) => d.map((x) => x.textContent));
+  assert.deepEqual((await factOrder('C80-1')).slice(0, 4), ['SDI', 'Gamma', 'Shutter', 'Focus']);
+  await tab('Settings');
+  const readings = win.locator('.facts-editor');
+  await readings.scrollIntoViewIfNeeded();
+  await readings.locator('.fact-tile[data-fact="iris"]').dragTo(readings.locator('.fact-tile[data-fact="sdi"]'));
+  await win.waitForFunction(() => document.querySelector('.fact-tile')?.dataset.fact === 'iris', null, { timeout: 3000 });
+  await readings.locator('.fact-tile[data-fact="iso"]').dragTo(readings.locator('.fact-tile[data-fact="gamma"]'));
+  await readings.locator('button[aria-label="Hide RGB"]').click();
+  await readings.locator('button[aria-label="Move WB earlier"]').click();
+  await win.waitForSelector('.fact-hidden button[aria-label="Show RGB"]', { timeout: 3000 });
+  // More readings: ND by name, and a value of the camera's own (its knee slope) from the full list.
+  await readings.locator('button[aria-label="Show ND"]').click();
+  await readings.locator('.fact-raw summary').click();
+  await win.waitForFunction(() => /Every value the cameras report \((\d{2,})\)/.test(document.querySelector('.fact-raw summary')?.textContent || ''), null, { timeout: 5000 });
+  assert.equal(await readings.locator('.fact-raw-list').getByText('c.1.gamma.list').count(), 0, 'lists of choices are left out');
+  await readings.locator('input[aria-label="Search camera values"]').fill('knee.slope');
+  await readings.locator('button[aria-label="Add c.1.knee.slope"]').click();
+  await win.waitForSelector('.fact-tile[data-fact="raw:c.1.knee.slope"]', { timeout: 3000 });
+  assert.match(await readings.locator('.fact-raw-list').textContent(), /On the cards/);
+  await readings.locator('input[aria-label="Search camera values"]').fill('');
+  await readings.screenshot({ path: join(shots, '15-card-readings-settings.png') }).catch(() => {});
+  await tab('Dashboard');
+  await retry(async () => {
+    const order = await factOrder('C80-1');
+    assert.deepEqual(order.slice(0, 4), ['Iris', 'SDI', 'ISO', 'Gamma'], order.join());
+    assert.ok(!order.includes('RGB'), 'RGB hidden');
+    assert.deepEqual(order.slice(-2), ['ND', 'c.1.knee.slope'], order.join());
+    const facts = await card('C80-1').locator('.facts').textContent();
+    assert.match(facts, /ND2/, facts);
+  });
+  await card('C80-1').screenshot({ path: join(shots, '16-card-readings-card.png') }).catch(() => {});
+  await tab('Settings');
+  await win.locator('.facts-editor button', { hasText: 'Back to the default' }).click();
+  await tab('Dashboard');
+  await retry(async () => assert.deepEqual((await factOrder('C80-1')).slice(0, 4), ['SDI', 'Gamma', 'Shutter', 'Focus']));
+  assert.ok(!(await factOrder('C80-1')).includes('ND'));
+  ok('camera card readings: dragged into a new order, one hidden, ND and a raw camera value added in Settings, the cards follow, and back to the default');
+
   // Laptop video: its switcher input cannot be a camera's.
   await tab('Settings');
   const laptop = win.locator('input[aria-label="Laptop video ATEM input"]');
@@ -541,8 +645,11 @@ try {
   await win.evaluate(() => { window.focusDrops = 0; window.shotready.on('focus', (e) => { if (e.body === 'C80-2' && !e.focus) window.focusDrops++; }); });
   await card('C80-2').locator('.lut-btn').click();
   await win.waitForFunction(() => /^LUT · \d+ fps/.test(document.querySelector('.card[data-body="C80-2"] .ffps')?.textContent || ''), null, { timeout: 8000 });
-  await sleep(500);
-  const red = await colour('C80-2'), plain = await colour('C80-1');
+  // This machine has no graphics card and draws a frame or two a second, so the first frame through
+  // the LUT can take a few seconds to reach the screen.
+  let red;
+  for (let i = 0; i < 16; i++) { await sleep(500); red = await colour('C80-2').catch(() => ({ r: 0, g: 0 })); if (red.r > 200 && red.g < 40) break; }
+  const plain = await colour('C80-1');
   assert.ok(red.r > 200 && red.g < 40, `C80-2 is drawn through the LUT (${JSON.stringify(red)})`);
   assert.ok(Math.abs(plain.r - plain.g) < 20, `C80-1 keeps its plain picture (${JSON.stringify(plain)})`);
   await win.screenshot({ path: join(shots, '6-lut.png') });
@@ -557,6 +664,34 @@ try {
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('bar.html')).isAlwaysOnTop()), true);
   await bar.screenshot({ path: join(shots, '3-bar.png') });
   ok('bar: open and always on top');
+
+  // Stills to Log: two pictures in, converted through a LUT of its own, copies beside them, originals untouched.
+  const pics = await app.evaluate(({ nativeImage }) => {
+    const px = Buffer.alloc(64 * 48 * 4);
+    for (let i = 0; i < px.length; i += 4) { px[i] = 40; px[i + 1] = 200; px[i + 2] = 40; px[i + 3] = 255; } // green (BGRA)
+    const img = nativeImage.createFromBitmap(px, { width: 64, height: 48 });
+    return { png: img.toPNG().toString('base64'), jpg: img.toJPEG(95).toString('base64') };
+  });
+  writeFileSync(join(data, 'still-a.png'), Buffer.from(pics.png, 'base64'));
+  writeFileSync(join(data, 'still-b.jpg'), Buffer.from(pics.jpg, 'base64'));
+  await tab('Stills to Log');
+  await win.locator('select[aria-label="Stills LUT"]').selectOption('own');
+  await win.locator('button', { hasText: 'Load .cube…' }).click();
+  await win.waitForFunction(() => /red-test\.cube \(2-point\)/.test(document.getElementById('view').textContent), null, { timeout: 5000 });
+  await win.locator('button', { hasText: 'Add pictures…' }).click();
+  await win.waitForFunction(() => document.querySelectorAll('table.stills tr').length === 2, null, { timeout: 5000 });
+  await win.locator('#stills-go').click();
+  await win.waitForFunction(() => [...document.querySelectorAll('[data-still]')].every((td) => /saved as/.test(td.textContent)), null, { timeout: 20000 });
+  for (const [orig, copy] of [['still-a.png', 'still-a_CLog2.png'], ['still-b.jpg', 'still-b_CLog2.jpg']]) {
+    assert.ok(existsSync(join(data, copy)), `${copy} saved beside the original`);
+    const was = await shotColour(readFileSync(join(data, orig)));
+    const now = await shotColour(readFileSync(join(data, copy)));
+    assert.ok(was.g > 150 && was.r < 80, `${orig} is untouched (${JSON.stringify(was)})`);
+    assert.ok(now.r > 200 && now.g < 40, `${copy} went through the LUT (${JSON.stringify(now)})`);
+  }
+  assert.ok(await win.locator('#stills-go').isDisabled(), 'nothing left to convert');
+  await win.screenshot({ path: join(shots, '12-stills.png') }).catch(() => {});
+  ok('stills to Log: pictures converted through the stills LUT, saved as _CLog2 copies, originals untouched');
 
   // 6. Phone view: turned on in Settings, a QR code and link per network, and the page on a phone.
   await tab('Settings');

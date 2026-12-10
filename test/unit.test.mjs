@@ -1045,3 +1045,70 @@ test('IP video: handed to the window from the last key frame, switched on per ca
     assert.equal(svc.cams['C80-1'].ipPort, null, 'off again: the thread stops listening');
   } finally { svc.stop(); }
 });
+
+test('stills to Log: which files, what the copies are called and that nothing is overwritten', async () => {
+  const { isStill, stillOutput, stillOutputPath } = await import('../src/core/stills.mjs');
+  assert.ok(isStill('a/b/Logo.PNG') && isStill('x.jpeg') && isStill('x.webp') && isStill('x.bmp'));
+  assert.ok(!isStill('clip.mp4') && !isStill('notes.txt') && !isStill('noext'));
+  assert.deepEqual(stillOutput('p.JPG'), { ext: '.jpg', type: 'image/jpeg' });
+  assert.deepEqual(stillOutput('p.webp'), { ext: '.png', type: 'image/png' });
+  const taken = new Set([join('d', 'Logo_CLog2.png'), join('d', 'Logo_CLog2-2.png')]);
+  assert.equal(stillOutputPath(join('d', 'Logo.png'), null, (p) => taken.has(p)), join('d', 'Logo_CLog2-3.png'));
+  assert.equal(stillOutputPath(join('d', 'Photo.jpeg'), 'out', () => false), join('out', 'Photo_CLog2.jpg'));
+});
+
+test('keyboard shortcuts: defaults, saved maps made whole, clashes per scope, key names', async () => {
+  const k = await import('../src/renderer/keys.js');
+  const def = k.defaultKeymap();
+  const idx = k.indexKeymap(def);
+  assert.equal(idx.app.get('KeyW'), 'isoUp');
+  assert.equal(idx.menu.get('KeyW'), 'menuUp', 'the same key can do one thing per scope');
+  assert.equal(idx.app.get('Ctrl+KeyW'), 'baseIsoUp');
+  assert.equal(idx.app.get('Shift+F1'), 'mp1Program');
+  assert.equal(idx.app.get('Numpad0'), 'pick0');
+  // Every default is free of clashes within its scope.
+  for (const a of k.ACTIONS) for (const c of a.keys) assert.deepEqual(k.clashes(def, a.id, c), [], `${a.id} ${c}`);
+  assert.deepEqual(k.clashes(def, 'kelvinUp', 'KeyW'), ['isoUp']);
+  assert.deepEqual(k.clashes(def, 'menuEnter', 'KeyW'), ['menuUp']);
+  // Saved: bad shortcuts and unknown commands dropped, missing commands on defaults unless taken.
+  const r = k.resolveKeymap({ isoUp: ['KeyI', 'Tab', 'nonsense key', 'Alt+F4'], kelvinUp: ['KeyM'], ghost: ['KeyG'] });
+  assert.deepEqual(r.isoUp, ['KeyI']);
+  assert.deepEqual(r.kelvinUp, ['KeyM']);
+  assert.deepEqual(r.menuOpen, [], 'M is taken by Kelvin up, so the default is not added');
+  assert.deepEqual(r.isoDown, ['KeyS']);
+  assert.ok(!('ghost' in r));
+  assert.deepEqual(k.resolveKeymap(null), def);
+  assert.equal(k.resolveKeymap({ isoUp: ['KeyA', 'KeyB', 'KeyC', 'KeyE', 'KeyF'] }).isoUp.length, k.MAX_KEYS);
+  assert.ok(k.sameKeymap(def, k.resolveKeymap({})));
+  // From a key press.
+  assert.equal(k.comboOf({ code: 'KeyW', ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }), 'Ctrl+KeyW');
+  assert.equal(k.comboOf({ code: 'ShiftLeft', shiftKey: true }), null);
+  assert.equal(k.comboOf({ code: 'KeyW', metaKey: true }), null);
+  assert.equal(k.comboName('Ctrl+Alt+Shift+Numpad7'), 'Ctrl+Alt+Shift+Num 7');
+  assert.equal(k.comboName('Space'), 'Space');
+  assert.equal(k.keyOf({ isoUp: [] }, 'isoUp'), 'no key');
+  // Every key on the drawing is named, and each default key is on the drawing.
+  const drawn = new Set(k.BOARD.map((b) => b[0]));
+  for (const a of k.ACTIONS) for (const c of a.keys) assert.ok(drawn.has(k.splitCombo(c).code), c);
+});
+
+test('camera card readings: layout made whole, extras off by default, values the cards need, text', async () => {
+  const r = await import('../src/renderer/readings.js');
+  const def = r.readingsLayout(null);
+  assert.deepEqual(def.order.slice(0, r.BASIC.length), r.BASIC);
+  assert.deepEqual(def.hidden, r.EXTRA.map((e) => e.id), 'the more readings start off the cards');
+  assert.deepEqual(r.readingKeys(def), [], 'nothing extra sent until a reading is added');
+  const mine = r.readingsLayout({ order: ['iris', 'nd', 'raw:c.1.knee.slope', 'raw:c.1.gamma.list', 'bogus', 'sdi'], hidden: ['sdi'] });
+  assert.deepEqual(mine.order.slice(0, 4), ['iris', 'nd', 'raw:c.1.knee.slope', 'sdi'], 'unknown and list values dropped');
+  assert.ok(mine.hidden.includes('sdi') && !mine.hidden.includes('nd') && mine.hidden.includes('codec'));
+  assert.deepEqual(r.readingKeys(mine).sort(), ['c.1.knee.slope', 'c.1.nd.filter']);
+  assert.equal(r.extraText('nd', { 'c.1.nd.filter': '0' }), 'OFF');
+  assert.equal(r.extraText('zoom', { 'c.1.zoom.mode': 'mag', 'c.1.zoom.mag': '150' }), 'mag 1.5x');
+  assert.equal(r.extraText('timecode', { 'f.timecode.frame': 'df' }), 'Drop frame');
+  assert.equal(r.extraText('battery', { 's.power.percent': '' }), null, 'empty is not reported');
+  assert.equal(r.extraText('raw:c.1.knee.slope', { 'c.1.knee.slope': '0' }), '0');
+  assert.equal(r.extraText('raw:x.y', {}), null);
+  assert.equal(r.extraLabel('raw:c.1.knee.slope'), 'c.1.knee.slope');
+  // A value of the camera's own taken off the card is dropped, not kept hidden.
+  assert.ok(!r.readingsLayout({ order: ['raw:c.1.knee'], hidden: ['raw:c.1.knee'] }).order.includes('raw:c.1.knee'));
+});
